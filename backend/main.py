@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta
-import motor.motor_asyncio
+import pymongo
 from bson import ObjectId
 import os
 
@@ -20,7 +20,7 @@ app.add_middleware(
 
 # MongoDB connection
 MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
-client = motor.motor_asyncio.AsyncIOMotorClient(MONGODB_URL)
+client = pymongo.MongoClient(MONGODB_URL)
 db = client.employee_access_db
 employees_collection = db.employees
 access_logs_collection = db.access_logs
@@ -78,18 +78,18 @@ def is_time_in_range(request_time: str, open_time: str, close_time: str) -> bool
     
     return open_minutes <= request_minutes <= close_minutes
 
-async def check_cooldown(employee_id: str, room: str, request_time: str, cooldown_minutes: int) -> bool:
+def check_cooldown(employee_id: str, room: str, request_time: str, cooldown_minutes: int) -> bool:
     """Check if employee can access room based on cooldown period"""
     request_minutes = time_to_minutes(request_time)
     
     # Find the most recent successful access for this employee and room
-    last_access = await access_logs_collection.find_one(
+    last_access = access_logs_collection.find_one(
         {
             "employee_id": employee_id,
             "room": room,
             "status": "Granted"
         },
-        sort=[("request_minutes", -1)]
+        sort=[("request_minutes", pymongo.DESCENDING)]
     )
     
     if not last_access:
@@ -98,7 +98,7 @@ async def check_cooldown(employee_id: str, room: str, request_time: str, cooldow
     time_diff = request_minutes - last_access["request_minutes"]
     return time_diff >= cooldown_minutes
 
-async def simulate_access(employee: Employee) -> AccessResult:
+def simulate_access(employee: Employee) -> AccessResult:
     """Simulate access for a single employee"""
     room_rule = ROOM_RULES.get(employee.room)
     
@@ -135,7 +135,7 @@ async def simulate_access(employee: Employee) -> AccessResult:
         )
     
     # Check cooldown
-    can_access = await check_cooldown(
+    can_access = check_cooldown(
         employee.id, 
         employee.room, 
         employee.request_time, 
@@ -163,16 +163,16 @@ async def simulate_access(employee: Employee) -> AccessResult:
     )
 
 @app.get("/")
-async def root():
+def root():
     return {"message": "Employee Access Simulation API"}
 
 @app.get("/rooms")
-async def get_rooms():
+def get_rooms():
     """Get room configuration"""
     return ROOM_RULES
 
 @app.post("/simulate", response_model=List[AccessResult])
-async def simulate_employee_access(request: SimulationRequest):
+def simulate_employee_access(request: SimulationRequest):
     """Simulate access for multiple employees"""
     results = []
     
@@ -180,7 +180,7 @@ async def simulate_employee_access(request: SimulationRequest):
     sorted_employees = sorted(request.employees, key=lambda e: time_to_minutes(e.request_time))
     
     for employee in sorted_employees:
-        result = await simulate_access(employee)
+        result = simulate_access(employee)
         results.append(result)
         
         # Log the access attempt
@@ -195,24 +195,24 @@ async def simulate_employee_access(request: SimulationRequest):
             "timestamp": datetime.utcnow()
         }
         
-        await access_logs_collection.insert_one(log_entry)
+        access_logs_collection.insert_one(log_entry)
     
     return results
 
 @app.get("/logs")
-async def get_access_logs():
+def get_access_logs():
     """Get all access logs"""
     logs = []
-    cursor = access_logs_collection.find({}).sort("timestamp", -1)
-    async for log in cursor:
+    cursor = access_logs_collection.find({}).sort("timestamp", pymongo.DESCENDING)
+    for log in cursor:
         log["_id"] = str(log["_id"])
         logs.append(log)
     return logs
 
 @app.delete("/logs")
-async def clear_logs():
+def clear_logs():
     """Clear all access logs"""
-    result = await access_logs_collection.delete_many({})
+    result = access_logs_collection.delete_many({})
     return {"message": f"Deleted {result.deleted_count} log entries"}
 
 if __name__ == "__main__":
